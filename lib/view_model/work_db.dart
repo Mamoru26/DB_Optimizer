@@ -7,6 +7,16 @@ class Work_db {
     this.conn,
   );
 
+  Future<List> databaselist() {
+    return conn
+        .execute('select datname from pg_database where datistemplate = false;')
+        .then((value) => value.toList());
+  }
+
+  Map loadinglistdb() {
+    return {};
+  }
+
   Future<String> vacuum_analyze() async {
     try {
       await conn.execute('VACUUM (VERBOSE, FULL, ANALYZE);');

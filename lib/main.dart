@@ -1,12 +1,10 @@
-import 'dart:io';
 import 'package:db_optimize/view_model/connect_db.dart';
 import 'package:db_optimize/view_model/work_db.dart';
 import 'package:db_optimize/view_model/write_to_file.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:postgres/postgres.dart';
 
 Future<void> main() async {
-  final SharedPreferences prefs = await SharedPreferences.getInstance();
-  
+  List listofdb = [];
   var conn;
   try {
     final connection = await Coonect_db().connection();
@@ -18,7 +16,13 @@ Future<void> main() async {
   if (conn != null) {
     String trying;
     try {
-      final result = await Work_db(conn).vacuum_analyze();
+      final listdb = await Work_db(conn).databaselist();
+      for (ResultRow row in listdb) {
+        print(row.last);
+        listofdb.add(row.last);
+      }
+      final result =
+          await Work_db(conn).vacuum_analyze().timeout(Duration(hours: 4));
       print(result);
       final result2 = await Work_db(conn).reindexdb();
       print(result2);
