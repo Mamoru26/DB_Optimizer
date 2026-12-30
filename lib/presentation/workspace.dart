@@ -52,6 +52,14 @@ class Workspace extends StatelessWidget {
                                   children: [
                                     _Title(state),
                                     const SizedBox(height: 24),
+                                    if (state.section == Section.diagnostics &&
+                                        state.restartReport != null) ...[
+                                      Notice(
+                                        state.restartReport!.message,
+                                        warning: state.restartReport!.error,
+                                      ),
+                                      const SizedBox(height: 16),
+                                    ],
                                     switch (state.section) {
                                       Section.configurator => Configurator(
                                         state,
@@ -75,7 +83,24 @@ class Workspace extends StatelessWidget {
                   dismissible: false,
                   color: Color(0x33041e42),
                 ),
-                const Center(child: Panel(child: CircularProgressIndicator())),
+                Center(
+                  child: Panel(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(),
+                        if (state.activity case final text?) ...[
+                          const SizedBox(height: 16),
+                          Text(
+                            text,
+                            textAlign: TextAlign.center,
+                            style: context.small,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ],
           ),

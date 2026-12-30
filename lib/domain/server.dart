@@ -143,8 +143,9 @@ final class Snapshot {
 }
 
 final class OperationError implements Exception {
-  const OperationError(this.message);
+  const OperationError(this.message, {this.temporary = false});
   final String message;
+  final bool temporary;
 }
 
 abstract interface class HardwareProbe {

@@ -5,6 +5,7 @@ import '../domain/server.dart';
 import 'controls.dart';
 import 'files.dart';
 import 'optimizer_cubit.dart';
+import 'restart_dialog.dart';
 
 Future<void> connectDialog(BuildContext context, Engine engine) async {
   final form = GlobalKey<FormState>();
@@ -242,6 +243,11 @@ class _DiagnosticsState extends State<Diagnostics> {
                       '${snapshot.engine.id}-settings.json',
                       snapshot.settingsReport,
                     ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => restartDialog(context, snapshot),
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Перезапустить'),
                   ),
                   OutlinedButton.icon(
                     onPressed: context.cubit.refresh,

@@ -5,11 +5,38 @@ abstract interface class DatabaseConnector {
   Future<DatabaseSession> open(Credentials credentials);
 }
 
+// Obtained only when an operator requests a restart. Routine inspection
+// should not require administrative privileges.
+final class Instance {
+  const Instance({
+    required this.id,
+    required this.started,
+    this.backendPid,
+    this.dataDirectory,
+    this.port,
+    this.replica = false,
+    this.restartBlocker,
+  });
+
+  final String id;
+  final DateTime started;
+  final int? backendPid;
+  final String? dataDirectory;
+  final int? port;
+  final bool replica;
+  final String? restartBlocker;
+}
+
 abstract interface class DatabaseSession {
+  Future<Instance> instance();
   Future<Snapshot> inspect();
   Future<void> persist(Recommendation item);
   Future<void> reload();
   Future<void> close();
+}
+
+abstract interface class MysqlRestartSession implements DatabaseSession {
+  Future<void> restartServer();
 }
 
 // Changes are deliberately issued one at a time: ALTER SYSTEM cannot be
@@ -17,7 +44,7 @@ abstract interface class DatabaseSession {
 class ApplyPlan {
   const ApplyPlan();
 
-  Future<int> call(DatabaseSession session, TunePlan plan) async {
+  Future<void> validate(DatabaseSession session, TunePlan plan) async {
     final original = plan.snapshot;
     if (original == null || plan.changes.isEmpty || plan.warning != null) {
       throw const OperationError(
@@ -31,6 +58,8 @@ class ApplyPlan {
         original.version != fresh.version ||
         original.poolStepMiB != fresh.poolStepMiB ||
         original.dedicated != fresh.dedicated ||
+        original.pending.length != fresh.pending.length ||
+        !original.pending.containsAll(fresh.pending) ||
         plan.items.any(
           (r) =>
               fresh.values[r.setting.key] != r.current ||
@@ -48,6 +77,15 @@ class ApplyPlan {
         'На сервере слишком много открытых соединений для этого лимита.',
       );
     }
+  }
+
+  Future<int> call(
+    DatabaseSession session,
+    TunePlan plan, {
+    void Function()? beforeWrite,
+  }) async {
+    await validate(session, plan);
+    beforeWrite?.call();
     var count = 0;
     var action = '';
     try {

@@ -6,6 +6,7 @@ import '../domain/tuning.dart';
 import 'controls.dart';
 import 'files.dart';
 import 'optimizer_cubit.dart';
+import 'restart_dialog.dart';
 
 class Recommendations extends StatelessWidget {
   const Recommendations(this.state, {super.key});
@@ -90,12 +91,26 @@ class Recommendations extends StatelessWidget {
                         warning: true,
                       ),
                       const SizedBox(height: 16),
-                      if (state.snapshot != null)
-                        FilledButton(
-                          onPressed: plan.warning == null
-                              ? () => _confirm(context, plan)
-                              : null,
-                          child: const Text('Применить на сервере'),
+                      if (state.snapshot case final db?)
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          runSpacing: 8,
+                          spacing: 12,
+                          children: [
+                            OutlinedButton(
+                              onPressed: plan.warning == null
+                                  ? () => _confirm(context, plan)
+                                  : null,
+                              child: const Text('Применить на сервере'),
+                            ),
+                            FilledButton.icon(
+                              icon: const Icon(Icons.restart_alt),
+                              onPressed: plan.warning == null
+                                  ? () => restartDialog(context, db, plan: plan)
+                                  : null,
+                              label: const Text('Применить и перезапустить'),
+                            ),
+                          ],
                         )
                       else
                         Text(

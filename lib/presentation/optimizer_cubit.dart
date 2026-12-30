@@ -1,6 +1,7 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../domain/database.dart';
+import '../domain/restart.dart';
 import '../domain/server.dart';
 import '../domain/tuning.dart';
 
@@ -22,6 +23,8 @@ final class OptimizerState {
     this.excluded = const {},
     this.busy = false,
     this.notice,
+    this.activity,
+    this.restartReport,
     this.failed = false,
     this.dark = false,
   }) : plan = const TuneServer()(
@@ -43,6 +46,8 @@ final class OptimizerState {
   final Set<Setting> excluded;
   final bool busy;
   final String? notice;
+  final String? activity;
+  final ({String message, bool error})? restartReport;
   final bool failed;
   final bool dark;
 
@@ -58,20 +63,35 @@ final class OptimizerState {
     Set<Setting>? excluded,
     bool? busy,
     String? notice,
+    String? activity,
+    ({String message, bool error})? restartReport,
     bool failed = false,
     bool? dark,
   }) {
+    final nextSnapshot = disconnect ? null : snapshot ?? this.snapshot;
+    final poolStepChanged =
+        (this.snapshot?.poolStepMiB ?? 128) !=
+        (nextSnapshot?.poolStepMiB ?? 128);
+    final edits = overrides ?? this.overrides;
     return OptimizerState(
       engine: engine ?? this.engine,
       profile: profile ?? this.profile,
-      snapshot: disconnect ? null : snapshot ?? this.snapshot,
+      snapshot: nextSnapshot,
       section: section ?? this.section,
       preview: preview ?? this.preview,
       source: source ?? this.source,
-      overrides: overrides ?? this.overrides,
+      overrides: poolStepChanged && edits.containsKey(Setting.pool)
+          ? Map.unmodifiable(Map.of(edits)..remove(Setting.pool))
+          : edits,
       excluded: excluded ?? this.excluded,
       busy: busy ?? this.busy,
       notice: notice,
+      activity: activity,
+      restartReport:
+          restartReport ??
+          (disconnect || busy == true || snapshot != null
+              ? null
+              : this.restartReport),
       failed: failed,
       dark: dark ?? this.dark,
     );
@@ -79,12 +99,17 @@ final class OptimizerState {
 }
 
 class OptimizerCubit extends Cubit<OptimizerState> {
-  OptimizerCubit(this._connector, this._probe, this._tuner)
+  OptimizerCubit(this._connector, this._probe, this._tuner, this._manager)
     : super(OptimizerState());
   final DatabaseConnector _connector;
   final HardwareProbe _probe;
   final NativeTuner _tuner;
+  final ClusterManager _manager;
   DatabaseSession? _session;
+  // Retained only for reconnect during the current session. Never exposed
+  // in Bloc state, diagnostics, or command-line arguments.
+  Credentials? _credentials;
+  String? get connectedHost => _credentials?.host;
 
   void section(Section v) => emit(state.copy(section: v));
   void preview(Preview v) => emit(state.copy(preview: v));
@@ -193,6 +218,7 @@ class OptimizerCubit extends Cubit<OptimizerState> {
         preview: Preview.parameters,
       );
       _session = session;
+      _credentials = c;
       emit(next);
     } finally {
       if (_session != session) await session.close();
@@ -201,17 +227,7 @@ class OptimizerCubit extends Cubit<OptimizerState> {
 
   Future<void> refresh() => _run(() async {
     final snapshot = await _session!.inspect();
-    if (!isClosed) {
-      final stepChanged = state.snapshot?.poolStepMiB != snapshot.poolStepMiB;
-      emit(
-        state.copy(
-          snapshot: snapshot,
-          overrides: stepChanged
-              ? Map.unmodifiable(Map.of(state.overrides)..remove(Setting.pool))
-              : state.overrides,
-        ),
-      );
-    }
+    if (!isClosed) emit(state.copy(snapshot: snapshot));
   }, disconnectOnError: true);
 
   Future<void> disconnect() => _run(() async {
@@ -253,6 +269,85 @@ class OptimizerCubit extends Cubit<OptimizerState> {
     }
   }, disconnectOnError: true);
 
+  Future<void> restart(
+    RestartOptions options,
+    Snapshot confirmed, {
+    TunePlan? plan,
+  }) async {
+    final session = _session;
+    final credentials = _credentials;
+    if (state.busy || isClosed || session == null || credentials == null) {
+      return;
+    }
+    if (!identical(confirmed, state.snapshot) ||
+        (plan != null && plan.sql != state.plan.sql)) {
+      emit(
+        state.copy(
+          failed: true,
+          notice: 'План изменился. Откройте подтверждение заново.',
+        ),
+      );
+      return;
+    }
+    var mutated = false;
+    emit(state.copy(busy: true));
+    try {
+      final result = await RestartCluster(_manager, _connector)(
+        session: session,
+        credentials: credentials,
+        confirmed: confirmed,
+        options: options,
+        plan: plan,
+        cancelled: () => isClosed,
+        onMutation: () => mutated = true,
+        progress: (text) {
+          if (!isClosed) emit(state.copy(activity: text));
+        },
+      );
+      if (isClosed) {
+        await closeQuietly(result.session);
+        return;
+      }
+      _session = result.session;
+      final differences = result.differences;
+      final message = differences.isNotEmpty
+          ? 'Сервер перезапущен. Проверьте несовпадения или ожидающие настройки: ${differences.join(", ")}.'
+          : plan == null
+          ? 'Перезапуск подтверждён. Соединение восстановлено.'
+          : 'Перезапуск подтверждён. Соединение восстановлено, проверено изменений: ${plan.changes.length}.';
+      emit(
+        state.copy(
+          busy: false,
+          section: Section.diagnostics,
+          snapshot: result.snapshot,
+          restartReport: (message: message, error: differences.isNotEmpty),
+        ),
+      );
+    } catch (e) {
+      final reason = e is OperationError
+          ? e.message
+          : 'Не удалось завершить операцию. Проверьте службу и параметры подключения.';
+      if (mutated) await _drop();
+      if (!isClosed) {
+        emit(
+          state.copy(
+            busy: false,
+            failed: true,
+            disconnect: mutated,
+            section: mutated ? Section.diagnostics : state.section,
+            restartReport: mutated
+                ? (
+                    message: '$reason Проверьте сервер перед повтором.',
+                    error: true,
+                  )
+                : null,
+            notice: mutated ? null : reason,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _run(
     Future<void> Function() task, {
     bool disconnectOnError = false,
@@ -282,11 +377,8 @@ class OptimizerCubit extends Cubit<OptimizerState> {
   Future<void> _drop() async {
     final old = _session;
     _session = null;
-    try {
-      await old?.close();
-    } catch (_) {
-      // The peer can already be offline.
-    }
+    _credentials = null;
+    if (old != null) await closeQuietly(old);
   }
 
   @override

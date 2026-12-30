@@ -17,6 +17,7 @@ Future<T> _guard<T>(Future<T> Function() task) async {
   } on TimeoutException {
     throw const OperationError(
       'Время ожидания истекло. Проверьте адрес и доступность сервера.',
+      temporary: true,
     );
   } on HandshakeException {
     throw const OperationError(
@@ -25,8 +26,15 @@ Future<T> _guard<T>(Future<T> Function() task) async {
   } on SocketException {
     throw const OperationError(
       'Сервер недоступен. Проверьте адрес, порт и сеть.',
+      temporary: true,
     );
   } on ServerException catch (e) {
+    if (const {'57P01', '57P02', '57P03', '53300'}.contains(e.code)) {
+      throw const OperationError(
+        'PostgreSQL пока не принимает подключения.',
+        temporary: true,
+      );
+    }
     throw OperationError(switch (e.code) {
       '28P01' ||
       '28000' => 'Проверьте пользователя, пароль и правила доступа PostgreSQL.',
@@ -35,9 +43,16 @@ Future<T> _guard<T>(Future<T> Function() task) async {
       _ => 'PostgreSQL отклонил запрос (код ${e.code ?? 'неизвестен'}).',
     });
   } on MySQLServerException catch (e) {
+    if (const {1040, 1053}.contains(e.errorCode)) {
+      throw const OperationError(
+        'MySQL пока не принимает подключения.',
+        temporary: true,
+      );
+    }
     throw OperationError(switch (e.errorCode) {
       1045 => 'Проверьте имя пользователя, пароль и доступ с этого адреса.',
       1049 => 'База данных не найдена.',
+      3707 => 'Проверьте наличие управляющего процесса MySQL для RESTART.',
       1227 => 'Недостаточно прав MySQL для изменения настроек.',
       _ => 'MySQL отклонил запрос (код ${e.errorCode}).',
     });
@@ -166,6 +181,40 @@ class _PostgresSession implements DatabaseSession {
   });
 
   @override
+  Future<Instance> instance() => _guard(() async {
+    final row = (await conn.execute('''
+      SELECT (pg_catalog.pg_control_system()).system_identifier::text,
+             pg_catalog.pg_postmaster_start_time(), pg_catalog.pg_backend_pid(),
+             pg_catalog.inet_server_port(), pg_catalog.current_setting('data_directory'),
+             pg_catalog.pg_is_in_recovery(),
+             pg_catalog.has_table_privilege('pg_catalog.pg_file_settings', 'SELECT')
+    ''')).single;
+    // Postmaster-only settings can report an error solely because they
+    // cannot be applied during reload. Do not treat those as syntax errors.
+    final configError =
+        row[6] == true &&
+        (await conn.execute('''
+      SELECT EXISTS (
+        SELECT FROM pg_catalog.pg_file_settings AS f
+        LEFT JOIN pg_catalog.pg_settings AS s ON s.name = f.name
+        WHERE f.error IS NOT NULL AND s.context IS DISTINCT FROM 'postmaster'
+      )
+    ''')).single.first ==
+            true;
+    return Instance(
+      id: row[0] as String,
+      started: (row[1] as DateTime).toUtc(),
+      backendPid: row[2] as int,
+      port: row[3] as int,
+      dataDirectory: row[4] as String,
+      replica: row[5] as bool,
+      restartBlocker: configError
+          ? 'В файлах конфигурации PostgreSQL обнаружены ошибки. Проверьте pg_file_settings до перезапуска.'
+          : null,
+    );
+  });
+
+  @override
   Future<void> persist(Recommendation item) => _guard(() async {
     await conn.execute(statement(Engine.postgres, item));
   });
@@ -182,7 +231,7 @@ class _PostgresSession implements DatabaseSession {
   Future<void> close() => conn.close(force: true);
 }
 
-class _MysqlSession implements DatabaseSession {
+class _MysqlSession implements MysqlRestartSession {
   _MysqlSession(this.conn, this.address);
   final MySQLConnection conn;
   final String address;
@@ -235,6 +284,31 @@ class _MysqlSession implements DatabaseSession {
   @override
   Future<void> persist(Recommendation item) => _guard(() async {
     await conn.execute(statement(Engine.mysql, item));
+  });
+
+  @override
+  Future<Instance> instance() => _guard(() async {
+    final status = await conn.execute("SHOW GLOBAL STATUS LIKE 'Uptime'");
+    final uptime = int.parse(status.rows.single.colAt(1)!);
+    final row = (await conn.execute(
+      'SELECT @@GLOBAL.server_uuid, UNIX_TIMESTAMP(), '
+      '@@GLOBAL.read_only, @@GLOBAL.persisted_globals_load',
+    )).rows.single;
+    final start = int.parse(row.colAt(1)!) - uptime;
+    return Instance(
+      id: row.colAt(0)!,
+      started: DateTime.fromMillisecondsSinceEpoch(start * 1000, isUtc: true),
+      restartBlocker: row.colAt(2) == '1'
+          ? 'MySQL работает в режиме read_only. Подключитесь к основному узлу с разрешённой записью.'
+          : row.colAt(3) == '0'
+          ? 'MySQL пропускает mysqld-auto.cnf при запуске. Проверьте persisted_globals_load.'
+          : null,
+    );
+  });
+
+  @override
+  Future<void> restartServer() => _guard(() async {
+    await conn.execute('RESTART');
   });
 
   @override

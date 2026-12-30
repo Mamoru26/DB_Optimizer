@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/theme.dart';
+import 'data/cluster_manager.dart';
 import 'data/database_connector.dart';
 import 'data/hardware.dart';
 import 'data/pgpro_tune.dart';
@@ -22,6 +23,7 @@ void main() {
         const SqlConnector(),
         const SystemProbe(),
         const PgProTune(),
+        const DesktopClusterManager(),
       ),
       child: const OptimizerApp(),
     ),

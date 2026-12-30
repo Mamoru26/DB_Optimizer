@@ -1,4 +1,5 @@
 import 'package:db_optimize/main.dart';
+import 'package:db_optimize/domain/restart.dart';
 import 'package:db_optimize/domain/server.dart';
 import 'package:db_optimize/presentation/optimizer_cubit.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -75,6 +76,64 @@ void main() {
       await tester.tap(find.text('Отключиться'));
       await tester.pumpAndSettle();
       expect(session.closed, isTrue);
+    },
+  );
+
+  Future<void> dockerReview(WidgetTester tester) async {
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<RestartMode>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Docker').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, 'pg-test');
+    await tester.tap(find.text('Проверить план'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('pg-test ·'), findsOneWidget);
+    final confirm = find.widgetWithText(FilledButton, 'Подтвердить перезапуск');
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+  }
+
+  testWidgets('standalone restart can be cancelled on a narrow window', (
+    tester,
+  ) async {
+    final session = FakeSession();
+    final cubit = await mount(tester, session);
+    await cubit.connect(credentials);
+    tester.view.physicalSize = const Size(390, 800);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Перезапустить'));
+    await tester.tap(find.text('Перезапустить'));
+    await dockerReview(tester);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(session.restarts, 0);
+    expect(session.written, isEmpty);
+    expect(session.closed, isFalse);
+  });
+
+  testWidgets(
+    'combined restart requires consent and surfaces a service failure',
+    (tester) async {
+      final session = FakeSession()..failRestart = true;
+      final cubit = await mount(tester, session);
+      await cubit.connect(credentials);
+      cubit.section(Section.configurator);
+      cubit.preview(Preview.sql);
+      await tester.pumpAndSettle();
+      final action = find.text('Применить и перезапустить');
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await dockerReview(tester);
+      expect(session.written, isEmpty);
+      final consent = find.byType(CheckboxListTile);
+      await tester.ensureVisible(consent);
+      await tester.tap(consent);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Подтвердить перезапуск'));
+      await tester.pumpAndSettle();
+      expect(session.written.length, 2);
+      expect(session.restarts, 1);
+      expect(find.textContaining('Запись выполнена'), findsOneWidget);
     },
   );
 

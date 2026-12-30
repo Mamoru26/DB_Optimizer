@@ -1,4 +1,5 @@
 import 'package:db_optimize/domain/database.dart';
+import 'package:db_optimize/domain/restart.dart';
 import 'package:db_optimize/domain/server.dart';
 import 'package:db_optimize/domain/tuning.dart';
 import 'package:db_optimize/presentation/optimizer_cubit.dart';
@@ -34,7 +35,12 @@ Snapshot example({
 );
 
 class FakeSession
-    implements DatabaseSession, DatabaseConnector, HardwareProbe, NativeTuner {
+    implements
+        DatabaseSession,
+        DatabaseConnector,
+        HardwareProbe,
+        NativeTuner,
+        ClusterManager {
   bool closed = false;
   bool failRead = false;
   int? failAfter;
@@ -42,9 +48,38 @@ class FakeSession
   bool reloaded = false;
   final written = <Setting>[];
   Snapshot data = example();
-  OptimizerCubit cubit() => OptimizerCubit(this, this, this);
+  Instance identity = Instance(
+    id: '1234',
+    started: DateTime.utc(2025),
+    port: 5432,
+    dataDirectory: '/pg',
+    backendPid: 123,
+  );
+  int restarts = 0;
+  bool failRestart = false;
+  bool failCheck = false;
+  FakeSession? next;
+  OptimizerCubit cubit() => OptimizerCubit(this, this, this, this);
   @override
-  Future<DatabaseSession> open(Credentials credentials) async => this;
+  Future<Instance> instance() async => identity;
+  @override
+  Future<PreparedRestart> prepare(
+    RestartOptions options,
+    String host,
+    Instance instance,
+    TunePlan? plan,
+    Progress progress,
+  ) async {
+    if (failCheck) throw const OperationError('Target mismatch');
+    return PreparedRestart(() async {
+      restarts++;
+      if (failRestart) throw const OperationError('Restart failed');
+    });
+  }
+
+  @override
+  Future<DatabaseSession> open(Credentials credentials) async =>
+      restarts == 0 ? this : next ?? this;
   @override
   Future<Hardware> local() async => (memoryMiB: 32768, cpu: 12);
   @override
