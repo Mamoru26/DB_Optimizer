@@ -1,5 +1,6 @@
 name: db_optimize
 description: Настройка и диагностика серверов PostgreSQL и MySQL.
+repository: https://github.com/Mamoru26/DB_Optimizer
 publish_to: none
 version: 2.0.0+1
 

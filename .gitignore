@@ -48,3 +48,35 @@ app.*.map.json
 .widget_preview/
 
 .fvm/
+
+# Compiled desktop applications and logs from the old CLI
+*.exe
+/ipm_system.txt
+
+# Local presentations and exports from DB Optimizer
+/docs/presentation/
+postgresql-settings.json
+mysql-settings.json
+postgresql-optimizer.sql
+mysql-optimizer.sql
+optimizer.conf
+optimizer.cnf
+optimizer-preview.conf
+pgpro-preview.conf
+innodb-auto.cnf
+
+# Local credentials, signing files and server configuration
+.env
+.env.*
+!.env.example
+.pgpass
+pgpass.conf
+.my.cnf
+my.cnf
+mysqld-auto.cnf
+postgresql.conf
+postgresql.auto.conf
+*.key
+*.p12
+*.pfx
+*.pem
